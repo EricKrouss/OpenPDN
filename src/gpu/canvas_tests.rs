@@ -223,8 +223,8 @@ fn rendering_switches_match_reference_for_multilayer_rectangle_edits_and_masks()
                 (0, 0, 1, 1),
                 (17, 20, 32, 17),
             ] {
-                for layer in 0..2 {
-                    let pixels = Arc::make_mut(&mut doc.layers[layer].pixels);
+                for layer in &mut doc.layers {
+                    let pixels = Arc::make_mut(&mut layer.pixels);
                     for row in y..y + h {
                         for col in x..x + w {
                             pixels[row * 67 + col] = [71, 93, 153, 111];
