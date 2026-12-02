@@ -7,7 +7,7 @@ Development bundles are ZIP archives for Linux x86_64, Windows x86_64 and macOS.
 
 Download the builds and SHA-256 checksums from [GitHub Releases](https://github.com/EricKrouss/OpenPDN/releases).
 
-Release `0.1.1` includes a universal2 macOS ZIP for Intel and Apple Silicon. Release `0.1.0` contains an ARM64-only macOS ZIP.
+Releases from `0.1.1` include a universal2 macOS ZIP for Intel and Apple Silicon. Release `0.1.0` contains an ARM64-only macOS ZIP.
 
 The runtime uses Rust, egui/winit, and wgpu. Layer composition, gradients and pixel processing for all thirteen adjustments and forty effects run as GPU compute shaders; the UI and canvas use the same device. Linux uses Vulkan, Windows uses Direct3D 12, and macOS uses Metal through wgpu. Hover over the tool name in the status bar to identify the actual selected adapter; startup also logs it. Software adapters are possible and do not count as hardware validation.
 
@@ -39,19 +39,35 @@ Magic Wand uses a span-based flood traversal with the original color metric.
 The [PhotoCraft comparison and selection checks](docs/magic-wand-reference.md)
 explain the accuracy tradeoffs and current limits.
 
+Canvas rendering retains GPU input buffers and uploads the bounding rectangle of
+changed pixels within each edited layer. Selection outlines use a separate pass
+over the cached composite. See [rectangle uploads, separate outlines and their
+benchmarks](docs/render-regions.md), and the [initial retained-upload comparison](docs/render-optimization.md).
+
 The current editor supports document tabs, primary/secondary RGBA colors, basic brush/pencil/eraser/bucket, Color Picker with six sample sizes and three release actions, rectangle/ellipse/lasso selections, Magic Wand, selection combination, live pixel/selection translation, scaling and rotation, seven gradient geometries with repeat/transparency controls, Clone Stamp, Recolor, live Text, 29 Shapes presets, live Line/Curve with four editable control points, pan/zoom, layer properties/order/visibility, 14 blends, image flips/rotation/flatten, GPU resizing, canvas sizing/crop, merge-down, native bitmap clipboard, workspace persistence, undo/redo, PDN/project saves and image export. All thirteen adjustments are available: Invert Colors, Invert Alpha, Black and White, Sepia, Posterize, Brightness / Contrast, Exposure, Hue / Saturation, Auto-Level, Levels, Curves, Highlights / Shadows and Temperature and Tint. Configurable adjustments and all forty effects have background GPU previews with cancellation and single-transaction undo. Only the latest queued settings are rendered; cancelled and superseded results cannot alter the document. Ctrl+F repeats the last accepted effect. Drawing exposes the original 15 shared blend choices, and Brush/Bucket/Line/Shapes expose all 53 hatch fills. Text supports inline multiline Unicode input, caret navigation, IME composition, system fonts, size/style/alignment, color, position, antialiasing and acceptance/undo; Escape accepts text as in the original. Shapes supports all 29 recovered guide geometries, outline/fill/both, fractional width, rounded radius, rotation, dashes and live move/resize. Line/Curve includes Spline, Bezier and Straight modes, four endpoint caps, five dash styles, centered/constrained drawing and whole-curve movement/rotation. Shapes also supports centered and aspect-constrained drawing with fractional bounds. Floating paste retains source pixels through movement, scaling and rotation, with Finish/Cancel. Added layers and canvas expansion keep their own undo steps. Oversized pastes offer Expand canvas, Keep canvas size and Cancel; Paste into New Layer remains a separate command. New Image starts with the current clipboard image dimensions, or 800×600 without a supported image. Rectangle Select now supports Normal, Fixed Ratio and Fixed Size with physical units. Colors has the native 96-color default palette, RGB/HSV/hex/alpha controls and palette text file interchange. Text supports document-DPI and Fixed (96 DPI) font metrics. New/Resize/Canvas Size expose print dimensions and DPI controls. Detailed Paint.NET tool options remain incomplete. File drops offer opening documents or importing matching-size images as layers. Open supports PNG, JPEG, BMP, TIFF, GIF, WebP, ICO and QOI through Rust decoders; not all original formats are supported.
 
 The final fourteen effect entries are now enabled: Bokeh, Sketch Blur, Quantize, Crystalize, Dents, Pixelate, Red Eye Removal, Sharpen, Straighten, Clouds, Julia Fractal, Mandelbrot Fractal, Turbulence and Edge Detect. Controls include sampling/quality, palette/dither/alpha, random seeds, RGBA render colors and 46 render mix modes. Palette construction and Red Eye analysis run on the CPU; palette mapping, error diffusion, eye correction and other image processing run on the GPU. See [algorithm evidence and remaining precision limits](docs/filter-reference.md).
 
-Save projects as `.pdn` to preserve layers in Paint.NET's actual format. Bidirectional reference checks verify original Paint.NET files and original-reader acceptance of Rust-written files, including pixels, 14 blends, Unicode names and resolution. Metadata/profile payloads are preserved; color-managed rendering remains pending. See [PDN interoperability and limits](docs/pdn-compatibility.md).
+Save projects as `.pdn` to preserve layers in Paint.NET's actual format. Bidirectional reference checks verify original Paint.NET files and original-reader acceptance of Rust-written files, including pixels, 14 blends, Unicode names and resolution. PDN metadata/profile payloads are preserved; PDN document-profile rendering remains pending. See [PDN interoperability and limits](docs/pdn-compatibility.md).
+
+Tagged RGB and grayscale raster imports are converted to the editor's sRGB working space through craft-cms, preserving alpha. The font catalog resolves additional system fonts and family/full/PostScript aliases for the existing Text controls. Line/Curve retains cubic geometry through trimming and dash placement using craft-draw. These integrations use craft-libs revision `18ef25250134ae260d7d5073a320d1c762daaa7b` and include its [license notice](docs/craft-libs-notice.txt) in packages. The accuracy checks compare ICC imports with an independent engine, test font-face resolution, and compare curved-stroke coverage with a densely sampled cubic. craft-render-parity supplies perceptual RGB error measurements alongside separate alpha checks. Monitor-profile output and exact original Paint.NET rasterization still require validation.
 
 `.opdn` remains a separate development ZIP format, with metadata in version 2 and backward reading of version 1. Raster export flattens layers. Exact renderer certification and extension compatibility remain explicit requirements. All four Gaussian Blur qualities now execute GPU paths, including the recovered native downsampled kernels. Native Direct2D pixel/profile certification remains pending. Detailed options and exact behavior of implemented tools also remain unfinished; see [processing evidence](docs/processing-parity.md) and [new filter evidence](docs/filter-reference.md).
 
-The tool grid, workspace controls, adjustments and effect menus use 121 hand-crafted vector icons, including Magic Wand, separate pixel/selection moves, clipboard commands and drag-and-drop. No image generation or copied Paint.NET artwork is used. Export the exact artwork with `cargo run --locked --example icon_atlas -- artifacts/icons.svg`.
+The tool grid, workspace controls, adjustments and effect menus use 121 original vector icons, with matching light and dark palettes and a dedicated window icon. Export an atlas with toolbar-size previews in both themes using `cargo run --locked --example icon_atlas -- artifacts/icons.svg`.
 
 ## Appearance and zoom
 
 Use **View → Dark mode** to change the editor theme. OpenPDN remembers the setting when you restart. Hold **Ctrl** and scroll over the canvas to zoom around the pointer. **Ctrl+Plus** (or **Ctrl+=**) and **Ctrl+Minus** adjust the zoom, **Ctrl+0** restores actual size, and **Ctrl+B** fits the image to the window up to 100%. On macOS, use **Command** for the keyboard shortcuts. Both **Control** and **Command** work with the mouse wheel.
+
+Magic Wand selections remain editable after clicking: adjust **Tolerance**, change
+layer/image sampling or the alpha mode, or drag the seed's white move nub to
+recalculate. **Shift-click** temporarily uses Global matching. **Ctrl-click**
+adds, **Alt-click** subtracts, **Ctrl-right-click** uses XOR, and **Alt-right-click**
+intersects. **Finish**, **Enter**, or **Escape** ends editing and retains the
+selection; Escape during the initial mouse drag cancels that operation.
+**Ctrl+D**, a second Enter after finishing, or clicking outside the canvas
+deselects. See [Magic Wand behavior and verification](docs/magic-wand-reference.md).
 
 ## Verify
 

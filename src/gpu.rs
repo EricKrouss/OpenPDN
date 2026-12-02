@@ -2,7 +2,9 @@ use crate::document::{Document, Pixel};
 use anyhow::{Context, Result, ensure};
 use eframe::egui_wgpu::wgpu::{self, util::DeviceExt};
 use std::{sync::mpsc, time::Duration};
+mod canvas;
 mod effect_data;
+pub use canvas::{CanvasCacheStats, CanvasOptions};
 mod filters;
 pub mod gaussian;
 mod kernels;
@@ -20,6 +22,7 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
     compositor: wgpu::ComputePipeline,
+    canvas_display: wgpu::ComputePipeline,
     adjustment: wgpu::ComputePipeline,
     transfer: wgpu::ComputePipeline,
     resizer: wgpu::ComputePipeline,
@@ -29,7 +32,9 @@ pub struct Gpu {
     filter_layout: wgpu::BindGroupLayout,
     filter_pipelines:
         std::sync::Mutex<std::collections::HashMap<u32, std::sync::Arc<wgpu::ComputePipeline>>>,
+    canvas_cache: std::sync::Mutex<canvas::CanvasCache>,
 }
+#[derive(Clone)]
 pub struct RenderedImage {
     pub texture: wgpu::Texture,
     pub pixels: wgpu::Buffer,
@@ -540,6 +545,10 @@ impl Gpu {
             pipeline
         };
         let compositor = pipeline("Layer composition", include_str!("shaders/composite.wgsl"));
+        let canvas_display = pipeline(
+            "Canvas selection display",
+            include_str!("shaders/canvas_display.wgsl"),
+        );
         let adjustment = pipeline("Image adjustment", include_str!("shaders/adjust.wgsl"));
         let transfer = pipeline("Tonal transfer", include_str!("shaders/transfer.wgsl"));
         let resizer = pipeline("Image resize", include_str!("shaders/resize.wgsl"));
@@ -583,6 +592,7 @@ impl Gpu {
             queue,
             info,
             compositor,
+            canvas_display,
             adjustment,
             transfer,
             resizer,
@@ -591,6 +601,7 @@ impl Gpu {
             filter_module,
             filter_layout,
             filter_pipelines: Default::default(),
+            canvas_cache: Default::default(),
         }
     }
     fn filter_pipeline(&self, operation: u32) -> std::sync::Arc<wgpu::ComputePipeline> {
@@ -684,7 +695,27 @@ impl Gpu {
         self.compose_display(doc, false)
     }
     pub fn compose_canvas(&self, doc: &Document) -> Result<RenderedImage> {
-        self.compose_display(doc, true)
+        self.compose_canvas_with_options(doc, CanvasOptions::default())
+    }
+    /// Rendering-only switches used for controlled performance comparisons.
+    pub fn compose_canvas_with_options(
+        &self,
+        doc: &Document,
+        options: CanvasOptions,
+    ) -> Result<RenderedImage> {
+        self.check_document(doc)?;
+        // Keep writes and submission together: another canvas caller must not
+        // overwrite the retained inputs before this draw has been submitted.
+        self.canvas_cache
+            .lock()
+            .expect("Canvas cache poisoned")
+            .render(self, doc, options)
+    }
+    pub fn canvas_cache_stats(&self) -> CanvasCacheStats {
+        self.canvas_cache
+            .lock()
+            .expect("Canvas cache poisoned")
+            .stats
     }
     fn compose_display(&self, doc: &Document, selection_outline: bool) -> Result<RenderedImage> {
         self.check_document(doc)?;
@@ -738,23 +769,18 @@ impl Gpu {
             bytemuck::cast_slice(&selection),
             wgpu::BufferUsages::STORAGE,
         );
+        self.compose_resources(doc, &source, &layers, &params, &selection_buffer)
+    }
+    fn compose_resources(
+        &self,
+        doc: &Document,
+        source: &wgpu::Buffer,
+        layers: &wgpu::Buffer,
+        params: &wgpu::Buffer,
+        selection_buffer: &wgpu::Buffer,
+    ) -> Result<RenderedImage> {
         let output = self.output_buffer(u64::from(doc.width) * u64::from(doc.height) * 4);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Canvas"),
-            size: wgpu::Extent3d {
-                width: doc.width,
-                height: doc.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let texture = self.canvas_texture(doc);
         let view = texture.create_view(&Default::default());
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Composition resources"),
@@ -797,6 +823,68 @@ impl Gpu {
             pixels: output,
             width: doc.width,
             height: doc.height,
+        })
+    }
+    fn present_canvas(
+        &self,
+        doc: &Document,
+        composite: &RenderedImage,
+        params: &wgpu::Buffer,
+        selection: &wgpu::Buffer,
+    ) -> RenderedImage {
+        let texture = self.canvas_texture(doc);
+        let view = texture.create_view(&Default::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Selection display resources"),
+            layout: &self.canvas_display.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: composite.pixels.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: selection.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        self.dispatch(
+            &self.canvas_display,
+            &group,
+            doc.width.div_ceil(16),
+            doc.height.div_ceil(16),
+        );
+        RenderedImage {
+            texture,
+            pixels: composite.pixels.clone(),
+            width: doc.width,
+            height: doc.height,
+        }
+    }
+    fn canvas_texture(&self, doc: &Document) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Canvas"),
+            size: wgpu::Extent3d {
+                width: doc.width,
+                height: doc.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
         })
     }
     fn dispatch(&self, pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, x: u32, y: u32) {

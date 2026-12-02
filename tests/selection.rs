@@ -1,6 +1,160 @@
 use openpdn::{document::*, selection::*};
 use serde::Deserialize;
 use std::sync::Arc;
+
+fn wand_settings() -> WandSettings {
+    WandSettings {
+        tolerance: 0,
+        flood: FloodMode::Contiguous,
+        alpha: AlphaMode::Premultiplied,
+        composite: false,
+        mode: SelectionMode::Replace,
+    }
+}
+
+#[test]
+fn retained_wand_recomputes_tolerance_and_seed_from_the_original_selection() {
+    let mut before = Document::new(5, 1, [0, 0, 0, 255]).unwrap();
+    before.layers[0].pixels = Arc::new(vec![
+        [0, 0, 0, 255],
+        [20, 0, 0, 255],
+        [40, 0, 0, 255],
+        [255, 255, 255, 255],
+        [0, 0, 0, 255],
+    ]);
+    for mode in SelectionMode::ALL {
+        before.selection = Some(Arc::new(vec![255, 0, 255, 255, 0]));
+        let mut settings = WandSettings {
+            mode,
+            ..wand_settings()
+        };
+        let mut wand = WandSelection::new((0, 0), settings, false, false, false, false);
+        let low = wand.preview(&before, settings);
+        settings.tolerance = 20;
+        let high = wand.preview(&before, settings);
+        let mut expected = before.clone();
+        expected.combine_selection(vec![255, 255, 255, 0, 0], mode);
+        assert_eq!(high.selection, expected.selection, "{mode:?}");
+        settings.tolerance = 0;
+        assert_eq!(
+            wand.preview(&before, settings).selection,
+            low.selection,
+            "{mode:?}"
+        );
+        wand.point = (4, 0);
+        expected = before.clone();
+        expected.combine_selection(vec![0, 0, 0, 0, 255], mode);
+        assert_eq!(
+            wand.preview(&before, settings).selection,
+            expected.selection
+        );
+        // Every preview leaves pixels, metadata and the base selection intact.
+        assert_eq!(
+            before.selection.as_deref().unwrap().as_slice(),
+            [255, 0, 255, 255, 0]
+        );
+        assert_eq!(before.layers[0].pixels, low.layers[0].pixels);
+    }
+}
+
+#[test]
+fn retained_wand_click_overrides_and_explicit_toolbar_changes() {
+    let mut before = Document::new(3, 1, [0, 0, 0, 255]).unwrap();
+    before.layers[0].pixels = Arc::new(vec![[0, 0, 0, 255], [255; 4], [0, 0, 0, 255]]);
+    before.selection = Some(Arc::new(vec![0, 255, 0]));
+    for (secondary, control, alt, expected) in [
+        (false, false, false, vec![255, 0, 255]),
+        (false, true, false, vec![255, 255, 255]),
+        (true, true, false, vec![255, 255, 255]),
+        (false, false, true, vec![0, 255, 0]),
+        (true, false, true, vec![0, 0, 0]),
+    ] {
+        let settings = wand_settings();
+        let mut wand = WandSelection::new((0, 0), settings, secondary, control, alt, true);
+        assert_eq!(
+            wand.preview(&before, settings)
+                .selection
+                .as_deref()
+                .unwrap()
+                .as_slice(),
+            expected
+        );
+        // Changing the dropdown supersedes the held-key mode for this operation.
+        let changed = WandSettings {
+            mode: SelectionMode::Xor,
+            flood: FloodMode::Global,
+            ..settings
+        };
+        assert_eq!(
+            wand.preview(&before, changed)
+                .selection
+                .as_deref()
+                .unwrap()
+                .as_slice(),
+            [255, 255, 255]
+        );
+        let local = WandSettings {
+            flood: FloodMode::Contiguous,
+            ..changed
+        };
+        assert_eq!(
+            wand.preview(&before, local)
+                .selection
+                .as_deref()
+                .unwrap()
+                .as_slice(),
+            [255, 255, 0]
+        );
+    }
+}
+
+#[test]
+fn retained_wand_sampling_alpha_outside_seed_and_history() {
+    let mut before = Document::new(3, 1, [255; 4]).unwrap();
+    before.add_layer();
+    before.layers[before.active].pixels =
+        Arc::new(vec![[255, 0, 0, 0], [0, 255, 0, 0], [0, 0, 0, 255]]);
+    let settings = wand_settings();
+    let mut wand = WandSelection::new((0, 0), settings, false, false, false, false);
+    let mask = |d: Document| d.selection.unwrap().as_ref().clone();
+    assert_eq!(mask(wand.preview(&before, settings)), [255, 255, 0]);
+    assert_eq!(
+        mask(wand.preview(
+            &before,
+            WandSettings {
+                alpha: AlphaMode::Straight,
+                ..settings
+            }
+        )),
+        [255, 0, 0]
+    );
+    assert_eq!(
+        mask(wand.preview(
+            &before,
+            WandSettings {
+                composite: true,
+                alpha: AlphaMode::Straight,
+                ..settings
+            }
+        )),
+        [255, 255, 0]
+    );
+    wand.point = (-1, 0);
+    assert_eq!(mask(wand.preview(&before, settings)), [0; 3]);
+    wand.point = (2, 0);
+    let mut editor = Editor::new(before.clone());
+    editor.document = wand.preview(&before, settings);
+    editor.record("Magic Wand", before.clone());
+    let after = editor.document.clone();
+    assert!(
+        !editor.dirty(),
+        "Selecting must not mark image pixels dirty"
+    );
+    editor.undo();
+    assert_eq!(editor.document, before);
+    editor.redo();
+    assert_eq!(editor.document, after);
+}
 #[derive(Deserialize)]
 struct Fixture {
     a: Pixel,

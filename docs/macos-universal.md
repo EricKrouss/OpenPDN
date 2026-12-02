@@ -1,6 +1,6 @@
 # macOS universal2 builds
 
-The native workflow creates `openpdn-0.1.1-dev-macos-universal2.zip` and its
+The native workflow creates `openpdn-<version>-dev-macos-universal2.zip` and its
 `.zip.sha256` checksum. One `OpenPDN.app` contains baseline Intel `x86_64` and
 Apple Silicon `arm64` slices. `arm64e` and `x86_64h` specializations are rejected.
 Package names and application versions come from `Cargo.toml`. Thin macOS targets remain

@@ -1,5 +1,6 @@
 pub mod app;
 pub mod brush;
+mod color_management;
 pub mod color_wheel;
 pub mod document;
 pub mod editing;

@@ -48,7 +48,7 @@ sampling, selection algebra, fill clipping and undo coverage.
 
 The traversal is implemented locally without adding a dependency. PhotoCraft's
 license is reproduced in [the accompanying notice](photocraft-notice.txt).
-Original selection supersampling, retained Boolean geometry, live flood editing,
+Original selection supersampling, retained Boolean geometry,
 and platform/display certification remain separate parity gates.
 
 The native UI deletion fixture explicitly uses an opaque, aliased brush stroke:
@@ -62,3 +62,57 @@ panel and modal hit isolation, pixel movement, GPU preview/cancel/commit/undo
 and an actual Xdnd drop of the original PDN fixture. The renderer identifies
 NVIDIA GeForce RTX 5080 / Vulkan / DiscreteGpu. This is interaction evidence,
 not original screenshot or native Wayland/platform certification.
+
+## Retained Magic Wand editing (2026-12-02)
+
+The Magic Wand now keeps its original selection and click point after mouse
+release. Tolerance, selection mode, flood mode, alpha interpretation and
+layer/composite sampling changes recalculate against that original state.
+Reducing tolerance therefore restores exclusions in Subtract mode and removes
+additions in Add mode. Changes are recomputed only when an input changes.
+
+The initial click can be dragged to resample. After release, either the small
+seed marker or the white four-arrow nub moves the sampling origin. Image-space
+fractional positions are retained and floored for sampling; the move nub stays
+25 screen points diagonally from the seed as zoom changes. Captured drags keep
+working outside the image, including the final release position.
+
+Shift-click temporarily overrides Contiguous with Global. Ctrl/Alt and both
+mouse buttons retain the five documented selection combinations. Explicit
+toolbar changes supersede the corresponding temporary override. Finish or
+Enter ends editing while retaining the mask; Escape also finishes after release
+but cancels the initial drawing gesture while its mouse button is held.
+Clicking off the canvas deselects. Selection-only history preserves image
+clean/dirty state, and normal tool changes and document commands finish the
+current operation. Enter in the tolerance value field accepts the value first.
+
+Behavior was checked against the official
+[Magic Wand documentation](https://paint.net/doc/latest/MagicWand.html),
+[selection controls](https://paint.net/doc/latest/SelectionTools.html), and a
+read-only inspection of the official 5.1.12 portable x64 release. Inspected
+types include `MagicWandTool`, `MagicWandToolChanges`, `FloodFillToolUIBase`,
+`AsyncSelectionToolBase` and `TransactedTool`. The portable `paintdotnet.dll`
+reports file version `5.112.9563.32325`, SHA-256
+`26e6a0982aa3a53a0da7181d5517672c96f741012993e4a4810eb3c48654ef1a`.
+This is an additional inspected input; the existing original-execution fixture
+cohort and reference manifest remain unchanged. No original assemblies or
+decompiled implementation are distributed with OpenPDN.
+
+The added CPU regression cases cover tolerance expansion/contraction for every
+selection mode, changing the seed, temporary Global and mouse-button overrides,
+explicit dropdown overrides, layer/composite and straight/premultiplied sampling,
+out-of-bounds seeds, and selection-only undo/redo. The native X11 `wand` scope
+uses a known image with disconnected identical colors and a touching near-color
+region. It verifies mask coverage through actual Delete/undo interactions,
+alongside field editing, initial and nub dragging, finishing and deselecting.
+
+Run the native scope on an isolated X server after building the debug executable:
+
+```sh
+xvfb-run -a -s '-screen 0 1280x900x24' env WAYLAND_DISPLAY= OPENPDN_ISOLATED_UI=1 OPENPDN_UI_SCOPE=wand python3 tools/ui-smoke.py
+```
+
+The original 4,096-pair color-distance fixtures and independent connectivity
+checks remain in place. These changes improve selection refinement through the
+documented controls. Full original geometry/history granularity, selection
+supersampling, and Windows/macOS native interaction parity remain open.

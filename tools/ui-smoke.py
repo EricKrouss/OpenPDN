@@ -26,7 +26,15 @@ app_env["OPENPDN_PALETTES_PATH"]=settings.name+"/palettes"
 if os.environ.get("OPENPDN_UI_SCOPE") == "palette-library":
     palette_dir=Path(app_env["OPENPDN_PALETTES_PATH"]);palette_dir.mkdir()
     (palette_dir/"Reference Short.txt").write_text("FF123456\n80405060\n")
-process = subprocess.Popen([os.environ.get("OPENPDN_UI_BINARY", str(ROOT / "target/debug/openpdn"))], stdout=log, stderr=log, env=app_env)
+app_args = [os.environ.get("OPENPDN_UI_BINARY", str(ROOT / "target/debug/openpdn"))]
+if os.environ.get("OPENPDN_UI_SCOPE") == "wand":
+    fixture = Image.new("RGB", (800, 600), "white")
+    fixture.paste((0, 0, 0), (100, 120, 200, 220))
+    fixture.paste((20, 0, 0), (200, 120, 300, 220))
+    fixture.paste((0, 0, 0), (400, 120, 500, 220))
+    fixture.save(OUT / "wand-input.png")
+    app_args.append(str(OUT / "wand-input.png"))
+process = subprocess.Popen(app_args, stdout=log, stderr=log, env=app_env)
 test_clipboard = None
 
 def wait_for(predicate, seconds=10):
@@ -201,6 +209,79 @@ try:
     # Native mapping can precede the first GPU presentation, especially while
     # other hardware checks are compiling pipelines. Wait for actual pixels.
     wait_for(lambda: capture("startup-wait.png").getpixel((640,425)) == (255,255,255),30)
+    if os.environ.get("OPENPDN_UI_SCOPE") == "wand":
+        # The white canvas center remains clear in this fixture.
+        initial = capture("wand-initial.png")
+        x0,x1 = longest_run([initial.getpixel((x,450)) == (255,255,255) for x in range(initial.width)])
+        y0,y1 = longest_run([initial.getpixel((x0+10,y)) == (255,255,255) for y in range(initial.height)])
+        bounds = (x0,y0,x1,y1)
+        assert (x1-x0,y1-y0) == (800,600), bounds
+        key("Tab"); click(x0+50,y0+50); shortcut("z"); key("s", ("Shift_L",))
+        probes = [(150,170),(250,170),(450,170)]
+        def selected(label, expected):
+            # Observe actual selection clipping through erasure, then undo it.
+            key("Delete"); shortcut("d")
+            image = capture(label+"-erased.png")
+            for (x,y), erased in zip(probes, expected):
+                changed = image.getpixel((x0+x,y0+y)) != fixture.getpixel((x,y))
+                assert changed == erased, (label,(x,y),image.getpixel((x0+x,y0+y)),erased)
+            shortcut("z"); shortcut("d")
+        def tolerance(value):
+            # Enter accepts the tolerance field without finishing the wand.
+            click(530,86); shortcut("a")
+            for c in str(value): key(c)
+            key("Return")
+        click(x0+150,y0+170); capture("wand-live.png")
+        tolerance(5); capture("wand-tolerance-five.png")
+        selected("wand-expanded", [True,True,False])
+        click(x0+150,y0+170); tolerance(0); capture("wand-tolerance-zero.png")
+        selected("wand-contracted", [True,False,False])
+        click(x0+150,y0+170)
+        drag((x0+168,y0+188),(x0+468,y0+188)); capture("wand-moved.png")
+        key("Return"); capture("wand-finished.png")
+        selected("wand-moved-finished", [False,False,True])
+        modifier("Shift_L",True); click(x0+150,y0+170); modifier("Shift_L",False)
+        key("Escape"); selected("wand-shift-global", [True,False,True])
+        # Send press and modifier release together, allowing one native frame.
+        move(x0+150,y0+170); time.sleep(0.1)
+        code = connection.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(connection,X.KeyPress,detail=code)
+        xtest.fake_input(connection,X.ButtonPress,detail=1)
+        xtest.fake_input(connection,X.ButtonRelease,detail=1)
+        xtest.fake_input(connection,X.KeyRelease,detail=code)
+        connection.sync(); time.sleep(0.3)
+        selected("wand-fast-shift-global", [True,False,True])
+        click(x0+150,y0+170); selected("wand-local-restored", [True,False,False])
+        click(x0+150,y0+170)
+        modifier("Control_L",True); click(x0+450,y0+170); modifier("Control_L",False)
+        selected("wand-control-add", [True,False,True])
+        shortcut("a")
+        modifier("Shift_L",True); modifier("Alt_L",True)
+        click(x0+150,y0+170)
+        modifier("Alt_L",False); modifier("Shift_L",False)
+        selected("wand-alt-shift-subtract", [False,True,False])
+        shortcut("a"); modifier("Control_L",True)
+        drag((x0+150,y0+170),(x0+150,y0+170),3)
+        modifier("Control_L",False)
+        selected("wand-control-right-xor", [False,True,True])
+        shortcut("a"); modifier("Alt_L",True)
+        drag((x0+150,y0+170),(x0+150,y0+170),3)
+        modifier("Alt_L",False)
+        selected("wand-alt-right-intersect", [True,False,False])
+        # The seed follows the first mouse drag as well as the control nub.
+        drag((x0+150,y0+170),(x0+450,y0+170))
+        selected("wand-initial-drag", [False,False,True])
+        click(x0+150,y0+170); click(x0-30,y0+350)
+        # With no selection, the Erase Selection command has no effect.
+        selected("wand-outside-deselect", [False,False,False])
+        click(x0+150,y0+170); click(217,86)
+        selected("wand-finish-button", [True,False,False])
+        # Escape while still drawing restores the previous selection.
+        move(x0+150,y0+170); button(True); time.sleep(0.15)
+        key("Escape"); button(False); time.sleep(0.2)
+        selected("wand-escape-during-draw", [False,False,False])
+        print("Native Magic Wand live tolerance expansion/contraction, seed/nub drag, temporary Global, Add/Subtract/XOR/Intersect, Finish/Enter/Escape, off-canvas deselect and erase/undo checks passed")
+        raise SystemExit(0)
     if os.environ.get("OPENPDN_UI_SCOPE") == "appearance-zoom":
         def wheel(direction, control=True):
             if control:

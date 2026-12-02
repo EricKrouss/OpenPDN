@@ -78,6 +78,7 @@ impl Default for TextOptions {
 }
 pub struct TextRenderer {
     fonts: FontSystem,
+    catalog: craft_font_catalog::Catalog,
     cache: SwashCache,
     pub families: Vec<String>,
 }
@@ -140,9 +141,12 @@ impl TextRenderer {
     /// Keep native fonts, with the already-bundled egui fonts as a last resort.
     /// Minimal installations and Wine may have no usable system font at all.
     pub fn with_font_system(mut fonts: FontSystem) -> Self {
+        use craft_font_catalog::{Catalog, FontEnv, Limits, Source};
+        let catalog = Catalog::new(FontEnv::from_process());
         let empty = fonts.db().faces().next().is_none();
         for font in eframe::egui::FontDefinitions::default().font_data.values() {
             fonts.db_mut().load_font_data(font.font.to_vec());
+            let _ = catalog.add_bytes(font.font.to_vec(), Source::Bundled, &Limits::default());
         }
         if empty {
             fonts.db_mut().set_sans_serif_family("Ubuntu");
@@ -154,11 +158,13 @@ impl TextRenderer {
             .faces()
             .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
             .collect();
+        families.extend(catalog.families().iter().cloned());
         families.sort();
         families.dedup();
         families.insert(0, "sans-serif".into());
         Self {
             fonts,
+            catalog,
             cache: SwashCache::new(),
             families,
         }
@@ -175,23 +181,76 @@ impl TextRenderer {
             size.is_finite() && size > 0. && size <= 4096.,
             "Resolved font size exceeds the current 4096-pixel glyph limit; reduce size or use Fixed (96 DPI)"
         );
-        let family = if options.family == "sans-serif" || !self.families.contains(&options.family) {
-            Family::SansSerif
+        let requested_style = match (options.bold, options.italic) {
+            (true, true) => "Bold Italic",
+            (true, false) => "Bold",
+            (false, true) => "Italic",
+            (false, false) => "Regular",
+        };
+        let known_family = self.fonts.db().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name == &options.family)
+        });
+        let resolved = if options.family == "sans-serif" || known_family {
+            None
         } else {
-            Family::Name(&options.family)
+            self.catalog.resolve(&options.family, requested_style)
+        };
+        if let Some((face, _)) = &resolved
+            && !self
+                .fonts
+                .db()
+                .faces()
+                .any(|known| face.postscript_name.as_ref() == Some(&known.post_script_name))
+        {
+            for loaded in self.catalog.load_family(&face.family).iter() {
+                if !self.fonts.db().faces().any(|known| {
+                    loaded.info.postscript_name.as_ref() == Some(&known.post_script_name)
+                }) {
+                    self.fonts
+                        .db_mut()
+                        .load_font_data(loaded.data.bytes.to_vec());
+                }
+            }
+        }
+        let resolved_face = resolved.as_ref().and_then(|(face, _)| {
+            self.fonts
+                .db()
+                .faces()
+                .find(|known| face.postscript_name.as_ref() == Some(&known.post_script_name))
+                .cloned()
+        });
+        let family_name = resolved_face
+            .as_ref()
+            .and_then(|face| face.families.first().map(|(name, _)| name.as_str()))
+            .unwrap_or(&options.family);
+        let family = if resolved_face.is_some() || known_family {
+            Family::Name(family_name)
+        } else {
+            Family::SansSerif
         };
         let attrs = Attrs::new()
             .family(family)
             .weight(if options.bold {
                 Weight::BOLD
             } else {
-                Weight::NORMAL
+                resolved_face
+                    .as_ref()
+                    .map_or(Weight::NORMAL, |face| face.weight)
             })
             .style(if options.italic {
                 Style::Italic
             } else {
-                Style::Normal
+                resolved_face
+                    .as_ref()
+                    .map_or(Style::Normal, |face| face.style)
             });
+        let attrs = if let Some(face) = &resolved_face {
+            attrs.stretch(face.stretch)
+        } else {
+            attrs
+        };
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, size * 1.2));
         buffer.set_wrap(Wrap::None);
         buffer.set_size(None, None);

@@ -2,6 +2,7 @@
 //! cubic spline. Raster coverage is provided by the portable tiny-skia renderer.
 use crate::document::{BlendMode, Document, scale};
 use anyhow::{Result, ensure};
+use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathEl};
 use std::sync::Arc;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
@@ -57,17 +58,17 @@ impl LineDash {
         }
     }
     fn pattern(self, width: f32) -> Option<StrokeDash> {
-        let (pattern, offset) = match self {
-            Self::Solid => return None,
-            Self::Dash => (vec![2., 2.], 1.),
-            Self::Dot => (vec![0., 2.], 0.),
-            Self::DashDot => (vec![2., 2., 0., 2.], 1.),
-            Self::DashDotDot => (vec![2., 2., 0., 2., 0., 2.], 1.),
-        };
-        StrokeDash::new(
-            pattern.into_iter().map(|v| v * width).collect(),
-            offset * width,
-        )
+        let (pattern, offset) = self.parameters();
+        StrokeDash::new(pattern.iter().map(|v| v * width).collect(), offset * width)
+    }
+    fn parameters(self) -> (&'static [f32], f32) {
+        match self {
+            Self::Solid => (&[], 0.),
+            Self::Dash => (&[2., 2.], 1.),
+            Self::Dot => (&[0., 2.], 0.),
+            Self::DashDot => (&[2., 2., 0., 2.], 1.),
+            Self::DashDotDot => (&[2., 2., 0., 2., 0., 2.], 1.),
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -222,29 +223,68 @@ fn unit(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
         [v[0] / length, v[1] / length]
     }
 }
-fn trimmed(points: &[[f32; 2]], start: f32, end: f32) -> Vec<[f32; 2]> {
-    let mut out = Vec::new();
-    let mut distance = 0.;
-    for pair in points.windows(2) {
-        let length = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
-        if length > 0. && distance + length >= start && distance <= end {
-            let lo = ((start - distance) / length).clamp(0., 1.);
-            let hi = ((end - distance) / length).clamp(0., 1.);
-            if hi >= lo {
-                for t in [lo, hi] {
-                    let p = [
-                        pair[0][0] + (pair[1][0] - pair[0][0]) * t,
-                        pair[0][1] + (pair[1][1] - pair[0][1]) * t,
-                    ];
-                    if out.last() != Some(&p) {
-                        out.push(p);
-                    }
-                }
+fn curve_geometry(points: [[f32; 2]; 4], mode: CurveMode, ends: [[f32; 2]; 2]) -> BezPath {
+    let points = points.map(|p| (f64::from(p[0]), f64::from(p[1])));
+    let mut path = BezPath::new();
+    path.move_to((f64::from(ends[0][0]), f64::from(ends[0][1])));
+    path.line_to(points[0]);
+    match mode {
+        CurveMode::Straight => {
+            for point in &points[1..] {
+                path.line_to(*point);
             }
+        }
+        CurveMode::Bezier => path.curve_to(points[1], points[2], points[3]),
+        CurveMode::Spline => {
+            for [a, b, end] in spline_segments(points.map(|p| [p.0, p.1])) {
+                path.curve_to((a[0], a[1]), (b[0], b[1]), (end[0], end[1]));
+            }
+        }
+    }
+    path.line_to((f64::from(ends[1][0]), f64::from(ends[1][1])));
+    path
+}
+
+fn trim_geometry(path: &BezPath, start: f64, end: f64) -> BezPath {
+    let mut result = BezPath::new();
+    let mut distance = 0.;
+    let length: f64 = path.segments().map(|s| s.arclen(1e-6)).sum();
+    let end = length - end;
+    if end <= start {
+        return result;
+    }
+    for segment in path.segments() {
+        let length = segment.arclen(1e-6);
+        if length > 0. && distance + length > start && distance < end {
+            let a = segment.inv_arclen((start - distance).clamp(0., length), 1e-6);
+            let b = segment.inv_arclen((end - distance).clamp(0., length), 1e-6);
+            let segment = segment.subsegment(a..b);
+            if result.is_empty() {
+                result.move_to(segment.start());
+            }
+            result.push(segment.as_path_el());
         }
         distance += length;
     }
-    out
+    result
+}
+
+fn raster_path(path: &BezPath) -> Option<tiny_skia::Path> {
+    let mut result = PathBuilder::new();
+    for element in path.elements() {
+        match *element {
+            PathEl::MoveTo(p) => result.move_to(p.x as f32, p.y as f32),
+            PathEl::LineTo(p) => result.line_to(p.x as f32, p.y as f32),
+            PathEl::QuadTo(a, p) => {
+                result.quad_to(a.x as f32, a.y as f32, p.x as f32, p.y as f32);
+            }
+            PathEl::CurveTo(a, b, p) => result.cubic_to(
+                a.x as f32, a.y as f32, b.x as f32, b.y as f32, p.x as f32, p.y as f32,
+            ),
+            PathEl::ClosePath => result.close(),
+        }
+    }
+    result.finish()
 }
 impl Document {
     pub fn draw_curve(
@@ -290,20 +330,34 @@ impl Document {
             line[0][axis] -= first_tangent[axis] * 0.4999;
             line[last][axis] += last_tangent[axis] * 0.4999;
         }
-        let length: f32 = line
-            .windows(2)
-            .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
-            .sum();
         let cap_trim = |cap| match cap {
             LineCapStyle::Arrow => 0.5 * options.width,
             LineCapStyle::ArrowFilled => 1.5 * options.width,
             _ => 0.,
         };
-        let stroke_points = trimmed(
-            &line,
-            cap_trim(options.start_cap),
-            length - cap_trim(options.end_cap),
+        let geometry = curve_geometry(points, options.mode, [line[0], line[last]]);
+        let mut geometry = trim_geometry(
+            &geometry,
+            f64::from(cap_trim(options.start_cap)),
+            f64::from(cap_trim(options.end_cap)),
         );
+        let mut dash = options.dash.pattern(options.width);
+        let (pattern, offset) = options.dash.parameters();
+        if !pattern.is_empty() {
+            let style = craft_draw::stroke::StrokeStyle {
+                width: options.width,
+                dashes: pattern.to_vec(),
+                dash_offset: offset,
+                ..Default::default()
+            };
+            let dashed = style.dashed(&geometry, 1.);
+            // craft-draw returns the original path when its dash budget is
+            // exceeded. Keep the rasterizer's dash path available in that case.
+            if dashed != geometry {
+                geometry = dashed;
+                dash = None;
+            }
+        }
         let mut pixmap = Pixmap::new(self.width, self.height)
             .ok_or_else(|| anyhow::anyhow!("Line allocation failed"))?;
         let mut paint = Paint {
@@ -311,31 +365,24 @@ impl Document {
             ..Default::default()
         };
         paint.set_color_rgba8(255, 255, 255, 255);
-        if stroke_points.len() >= 2 {
-            let mut path = PathBuilder::new();
-            path.move_to(stroke_points[0][0], stroke_points[0][1]);
-            for p in &stroke_points[1..] {
-                path.line_to(p[0], p[1]);
-            }
-            if let Some(path) = path.finish() {
-                pixmap.stroke_path(
-                    &path,
-                    &paint,
-                    &Stroke {
-                        width: options.width,
-                        line_join: LineJoin::Round,
-                        line_cap: if options.dash == LineDash::Solid {
-                            LineCap::Butt
-                        } else {
-                            LineCap::Square
-                        },
-                        dash: options.dash.pattern(options.width),
-                        ..Default::default()
+        if let Some(path) = raster_path(&geometry) {
+            pixmap.stroke_path(
+                &path,
+                &paint,
+                &Stroke {
+                    width: options.width,
+                    line_join: LineJoin::Round,
+                    line_cap: if options.dash == LineDash::Solid {
+                        LineCap::Butt
+                    } else {
+                        LineCap::Square
                     },
-                    Transform::identity(),
-                    None,
-                );
-            }
+                    dash,
+                    ..Default::default()
+                },
+                Transform::identity(),
+                None,
+            );
         }
         for (cap, p, tangent, reverse) in [
             (options.start_cap, line[0], first_tangent, -1.),
@@ -416,5 +463,23 @@ impl Document {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    #[test]
+    fn trimming_overlapping_arrow_caps_leaves_an_empty_body() {
+        let mut path = BezPath::new();
+        path.move_to((0., 0.));
+        path.line_to((10., 0.));
+        assert!(trim_geometry(&path, 7., 4.).is_empty());
+        assert!(trim_geometry(&path, 5., 5.).is_empty());
+        let trimmed = trim_geometry(&path, 2., 3.);
+        let segment = trimmed.segments().next().unwrap();
+        assert_eq!(segment.start(), kurbo::Point::new(2., 0.));
+        assert_eq!(segment.end(), kurbo::Point::new(7., 0.));
     }
 }

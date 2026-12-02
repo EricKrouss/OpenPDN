@@ -563,8 +563,18 @@ impl PaintApp {
             return;
         }
         if self.content.is_some() {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                if self.tool == Tool::Text {
+            if (self.tool != Tool::MagicWand || !ctx.egui_wants_keyboard_input())
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                if self.tool == Tool::MagicWand {
+                    if matches!(self.content.as_ref().map(|c| &c.kind),
+                        Some(content::ContentKind::Wand(state)) if state.drawing)
+                    {
+                        self.cancel_content();
+                    } else {
+                        self.finish_content();
+                    }
+                } else if self.tool == Tool::Text {
                     if !self.cancel_text_composition() {
                         self.finish_content();
                     }
@@ -577,7 +587,8 @@ impl PaintApp {
                 self.finish_content();
                 return;
             }
-            if self.tool == Tool::Line
+            if matches!(self.tool, Tool::Line | Tool::MagicWand)
+                && !ctx.egui_wants_keyboard_input()
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
             {
                 self.finish_content();
@@ -1066,6 +1077,16 @@ impl PaintApp {
             self.workspace.cursor = if response.hovered() { point } else { None };
             let content_capture = self.content_handles(ui, rect, editing)
                 | self.transform_handles(ui, rect, editing && response.contains_pointer());
+            if editing
+                && !content_capture
+                && self.tool == Tool::MagicWand
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.rect_contains_pointer(area)
+                && pointer_press(ui.ctx()).is_some_and(|(p, _)| !rect.contains(p))
+            {
+                self.edit("Deselect", |d| d.selection = None);
+                return;
+            }
             if self.tool == Tool::CloneStamp {
                 let source = self.clone_anchor.map(|(p, _)| p).or_else(|| {
                     self.clone_offset.zip(point).map(|((offset, _), p)| {
@@ -1141,6 +1162,10 @@ impl PaintApp {
                     };
                     if self.tool == Tool::Text {
                         self.begin_text(point, secondary);
+                        return;
+                    }
+                    if self.tool == Tool::MagicWand {
+                        self.begin_wand(press, button, rect, ui.ctx());
                         return;
                     }
                     self.finish_content();
@@ -1447,17 +1472,6 @@ impl PaintApp {
             Tool::LassoSelect => {
                 *doc = stroke.before.clone();
                 doc.select_polygon(&stroke.points, stroke.selection_mode);
-            }
-            Tool::MagicWand => {
-                *doc = stroke.before.clone();
-                doc.magic_wand(
-                    stroke.start,
-                    tolerance,
-                    flood,
-                    alpha,
-                    composite,
-                    stroke.selection_mode,
-                );
             }
             Tool::MovePixels | Tool::MoveSelection => {
                 *doc = stroke.before.clone();

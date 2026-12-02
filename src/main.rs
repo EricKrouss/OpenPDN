@@ -49,7 +49,9 @@ fn main() -> Result<()> {
                 let current = eframe::storage_dir("OpenPDN")?.join("app.ron");
                 (previous.is_file() && !current.exists()).then_some(previous)
             }),
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1280.0, 850.0]),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 850.0])
+            .with_icon(openpdn::icons::application_icon()),
         ..Default::default()
     };
     eframe::run_native(

@@ -49,6 +49,64 @@ pub enum FloodMode {
     Contiguous,
     Global,
 }
+/// Settings that can be changed while a Magic Wand selection is still editable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WandSettings {
+    pub tolerance: u8,
+    pub flood: FloodMode,
+    pub alpha: AlphaMode,
+    pub composite: bool,
+    pub mode: SelectionMode,
+}
+
+/// A retained seed and temporary mouse/keyboard overrides. Each preview starts
+/// from the selection that existed before the click, so reducing tolerance can
+/// restore pixels removed by Subtract as well as remove pixels added by Union.
+pub struct WandSelection {
+    pub point: (i32, i32),
+    settings: WandSettings,
+    mode_override: Option<SelectionMode>,
+    flood_override: Option<FloodMode>,
+}
+impl WandSelection {
+    pub fn new(
+        point: (i32, i32),
+        settings: WandSettings,
+        secondary: bool,
+        control: bool,
+        alt: bool,
+        shift: bool,
+    ) -> Self {
+        Self {
+            point,
+            settings,
+            mode_override: (control || alt)
+                .then(|| settings.mode.from_pointer(secondary, control, alt)),
+            flood_override: shift.then_some(FloodMode::Global),
+        }
+    }
+
+    pub fn preview(&mut self, before: &Document, settings: WandSettings) -> Document {
+        // An explicit toolbar change supersedes the corresponding click override.
+        if settings.mode != self.settings.mode {
+            self.mode_override = None;
+        }
+        if settings.flood != self.settings.flood {
+            self.flood_override = None;
+        }
+        self.settings = settings;
+        let mut doc = before.clone();
+        doc.magic_wand(
+            self.point,
+            settings.tolerance,
+            self.flood_override.unwrap_or(settings.flood),
+            settings.alpha,
+            settings.composite,
+            self.mode_override.unwrap_or(settings.mode),
+        );
+        doc
+    }
+}
 /// FloodFillAlgorithm.GetDistancePremultiplied/GetDistanceStraight in 5.1.12.
 pub fn color_distance(a: Pixel, b: Pixel, alpha: AlphaMode) -> u8 {
     if a == b || (alpha == AlphaMode::Premultiplied && a[3] == 0 && b[3] == 0) {

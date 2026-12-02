@@ -1,6 +1,6 @@
 [package]
 name = "openpdn"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.95"
 description = "A native Rust image editor pursuing Paint.NET 5.1.12 parity"
@@ -10,10 +10,14 @@ anyhow = "1"
 arboard = { version = "=3.6.1", features = ["wayland-data-control"] }
 bytemuck = { version = "1", features = ["derive"] }
 cosmic-text = "=0.19.0"
+craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "18ef25250134ae260d7d5073a320d1c762daaa7b" }
+craft-draw = { git = "https://github.com/storytold/craft-libs", rev = "18ef25250134ae260d7d5073a320d1c762daaa7b", default-features = false }
+craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "18ef25250134ae260d7d5073a320d1c762daaa7b" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "persistence", "accesskit"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "tiff", "webp", "qoi"] }
 libm = "=0.2.16"
+kurbo = "0.13"
 pollster = "0.4"
 rfd = "0.15"
 roxmltree = "0.21"
@@ -23,6 +27,10 @@ tempfile = "3"
 tiny-skia = "=0.12.0"
 unicode-general-category = "=1.1.0"
 zip = { version = "6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+craft-render-parity = { git = "https://github.com/storytold/craft-libs", rev = "18ef25250134ae260d7d5073a320d1c762daaa7b" }
+moxcms = "0.8"
 
 [profile.release]
 lto = "thin"

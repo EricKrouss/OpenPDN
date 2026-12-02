@@ -166,10 +166,18 @@ pub fn open(path: &Path) -> Result<Document> {
             let mut limits = image::Limits::default();
             limits.max_alloc = Some(256 * 1024 * 1024);
             reader.limits(limits);
-            let img = reader.decode()?.into_rgba8();
-            pixel_count(img.width(), img.height())?;
+            use image::ImageDecoder;
+            let mut decoder = reader.into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            pixel_count(width, height)?;
+            let icc = decoder.icc_profile()?;
+            let img = image::DynamicImage::from_decoder(decoder)?.into_rgba8();
             let mut doc = Document::new(img.width(), img.height(), [0; 4])?;
-            doc.layers[0].pixels = Arc::new(img.pixels().map(|p| p.0).collect());
+            let mut pixels: Vec<Pixel> = img.pixels().map(|p| p.0).collect();
+            if let Some(icc) = icc {
+                crate::color_management::import_to_srgb(&mut pixels, &icc)?;
+            }
+            doc.layers[0].pixels = Arc::new(pixels);
             Ok(doc)
         }
     }

@@ -285,6 +285,7 @@ impl PaintApp {
         self.tool_input_shortcuts(ctx);
     }
     pub(super) fn workspace_header(&mut self, ui: &mut egui::Ui) {
+        let wand_settings = self.wand_settings();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_min_width(340.0);
@@ -465,6 +466,14 @@ impl PaintApp {
                     self.brush_controls(ui);
                 });
             });
+        if self.wand_settings() != wand_settings
+            && matches!(
+                self.content.as_ref().map(|c| &c.kind),
+                Some(super::content::ContentKind::Wand(_))
+            )
+        {
+            self.preview_content();
+        }
     }
     fn common_actions(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -612,12 +621,11 @@ impl PaintApp {
                             if visuals.dark_mode {
                                 ui.painter().rect_filled(close_rect, 0.0, fill);
                             }
-                            ui.painter().text(
-                                close_rect.center(),
-                                Align2::CENTER_CENTER,
-                                "×",
-                                FontId::proportional(14.0),
-                                visuals.text_color(),
+                            crate::icons::paint(
+                                ui.painter(),
+                                close_rect,
+                                crate::icons::Icon::Close,
+                                true,
                             );
                         }
                         if response.clicked() {

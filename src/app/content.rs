@@ -3,6 +3,7 @@ use crate::content::{ShapeKind, ShapeMode, TextAlign};
 use crate::line::{CurveMode, LineCapStyle, LineDash};
 
 pub(super) enum ContentKind {
+    Wand(super::selection::WandState),
     Text(super::text::TextState),
     Shape {
         start: (f64, f64),
@@ -42,6 +43,15 @@ struct ContentDrag {
     resize: bool,
 }
 impl LiveContent {
+    pub(super) fn wand(before: Document, state: super::selection::WandState, frame: u64) -> Self {
+        Self {
+            before,
+            kind: ContentKind::Wand(state),
+            drag: None,
+            line_drag: None,
+            press_frame: frame,
+        }
+    }
     pub(super) fn shape(stroke: Stroke, kind: ShapeKind) -> Self {
         Self {
             before: stroke.before,
@@ -79,12 +89,14 @@ impl PaintApp {
     pub(super) fn finish_content(&mut self) {
         if let Some(content) = self.content.take() {
             let label = match content.kind {
+                ContentKind::Wand(_) => "Magic Wand",
                 ContentKind::Text(_) => "Text",
                 ContentKind::Shape { .. } => "Shapes",
                 ContentKind::Line { .. } => "Line / Curve",
             };
             if self.editor().document.layers[content.before.active].pixels
                 != content.before.layers[content.before.active].pixels
+                || self.editor().document.selection != content.before.selection
             {
                 self.editor_mut().record(label, content.before);
             }
@@ -101,8 +113,17 @@ impl PaintApp {
         let Some(mut content) = self.content.take() else {
             return;
         };
+        if let ContentKind::Wand(state) = &mut content.kind {
+            self.editor_mut().document = state
+                .selection
+                .preview(&content.before, self.wand_settings());
+            self.content = Some(content);
+            self.refresh = true;
+            return;
+        }
         let mut doc = content.before.clone();
         let result = match &mut content.kind {
+            ContentKind::Wand(_) => unreachable!(),
             ContentKind::Text(state) => {
                 state.layout = self
                     .text_renderer
@@ -429,11 +450,16 @@ impl PaintApp {
                 state.focus = true;
             }
         }
-        if self.content.is_some() && matches!(self.tool, Tool::Text | Tool::Shapes | Tool::Line) {
+        if self.content.is_some()
+            && matches!(
+                self.tool,
+                Tool::Text | Tool::Shapes | Tool::Line | Tool::MagicWand
+            )
+        {
             if ui.button("Finish").clicked() {
                 self.finish_content();
             }
-            if ui.button("Cancel").clicked() {
+            if self.tool != Tool::MagicWand && ui.button("Cancel").clicked() {
                 self.cancel_content();
             }
         }
@@ -446,6 +472,12 @@ impl PaintApp {
         rect: egui::Rect,
         editing: bool,
     ) -> bool {
+        if matches!(
+            self.content.as_ref().map(|c| &c.kind),
+            Some(ContentKind::Wand(_))
+        ) {
+            return self.wand_canvas(ui, rect, editing);
+        }
         if matches!(
             self.content.as_ref().map(|c| &c.kind),
             Some(ContentKind::Text(_))
@@ -595,7 +627,9 @@ impl PaintApp {
         }
         let (start, end) = match &content.kind {
             ContentKind::Shape { start, end, .. } => (*start, *end),
-            ContentKind::Line { .. } | ContentKind::Text(_) => unreachable!(),
+            ContentKind::Line { .. } | ContentKind::Text(_) | ContentKind::Wand(_) => {
+                unreachable!()
+            }
         };
         let screen = |p: (f64, f64)| rect.min + egui::vec2(p.0 as f32, p.1 as f32) * self.zoom;
         let center = ((start.0 + end.0) / 2., (start.1 + end.1) / 2.);
@@ -669,7 +703,9 @@ impl PaintApp {
                             );
                         }
                     }
-                    ContentKind::Line { .. } | ContentKind::Text(_) => unreachable!(),
+                    ContentKind::Line { .. } | ContentKind::Text(_) | ContentKind::Wand(_) => {
+                        unreachable!()
+                    }
                 }
                 changed = true;
             }
